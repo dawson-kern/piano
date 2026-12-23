@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <title>Piano practice player</title>
 <meta name="claude:search" content="A piano practice app for a phone turned sideways. Load a MIDI file, pick easy, medium or original, and play along with falling notes and sheet music, at any speed or in a wait mode that pauses until the right keys are pressed. Deep red stage with ivory keys. Similar to Synthesia or Simply Piano.">
+<meta name="robots" content="noindex,nofollow">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
@@ -109,6 +110,8 @@ select{min-height:44px;background:var(--up);border:0;border-radius:10px;padding:
 "use strict";
 /* ---------- MIDI file reading ---------- */
 function readMidi(buf){
+  const head=new Uint8Array(buf,0,Math.min(buf.byteLength,4096));
+  if(String.fromCharCode(...head.subarray(0,4))==='RIFF')for(let i=4;i<head.length-4;i++)if(head[i]===77&&head[i+1]===84&&head[i+2]===104&&head[i+3]===100){buf=buf.slice(i);break} // .mid inside a Windows RIFF wrapper
   const d=new DataView(buf);let o=0;const u8=()=>d.getUint8(o++);
   const str=n=>{let s='';while(n--)s+=String.fromCharCode(u8());return s};
   const vl=()=>{let v=0,b;do{b=u8();v=v<<7|b&127}while(b&128);return v};
@@ -321,7 +324,7 @@ async function micToggle(){
   if(mic.on){mic.stream.getTracks().forEach(t=>t.stop());mic.on=false;inHint();return}
   audio();
   try{mic.stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
-    const an=mic.an=ac.createAnalyser();an.fftSize=8192;an.smoothingTimeConstant=0;an.minDecibels=-120;ac.createMediaStreamSource(mic.stream).connect(an);mic.buf=new Float32Array(an.frequencyBinCount);mic.hist=[];mic.lv=[];mic.floor=-60;mic.t0=performance.now();mic.sound=0;mic.zero=0;mic.p=null;mic.on=true;if(ac.state!=='running')await ac.resume();inHint();
+    const an=mic.an=ac.createAnalyser();an.fftSize=8192;an.smoothingTimeConstant=0;an.minDecibels=-120;const an2=mic.an2=ac.createAnalyser();an2.fftSize=16384;an2.smoothingTimeConstant=0;const src=mic.src=ac.createMediaStreamSource(mic.stream);src.connect(an);src.connect(an2);mic.buf2=new Float32Array(8192);mic.hist2=[];mic.buf=new Float32Array(an.frequencyBinCount);mic.hist=[];mic.lv=[];mic.floor=-60;mic.t0=performance.now();mic.sound=0;mic.zero=0;mic.p=null;mic.on=true;if(ac.state!=='running')await ac.resume();inHint();
   }catch{hint("The microphone isn't available here. Open the page in Safari from its own web address.")}
 }
 function peak(buf,f){ // strongest bin within a semitone; it must sit on this pitch, not a neighbour's
@@ -338,6 +341,18 @@ function pitch(){ // the single strongest pitch right now, or null
   let best=0;const pk=[];let i=1;while(i<N.length&&N[i]>0)i++;for(;i<N.length-1;i++)if(N[i]>0&&N[i]>N[i-1]&&N[i]>=N[i+1]){pk.push(i);best=Math.max(best,N[i])}
   if(best<.75)return null;const k=pk.find(q=>N[q]>best*.9),l=N[k-1],m=N[k],r=N[k+1],lag=k+mn-1+.5*(l-r)/((l-2*m+r)||1);
   return Math.round(69+12*Math.log2(sr/lag/440))}
+/* Low notes: overtones of neighbouring keys blur together, so use a longer, sharper window and look for this
+   note's own series of overtones. Needs odd ones too, or the same key an octave higher would pass. */
+function bass(p,buf,old){
+  const w=ac.sampleRate/16384,f=440*2**((p-69)/12);let n=0,up=0,odd=0,key=0;
+  for(let m=1;m<=11;m++){const c=f*m*Math.sqrt(1+.0002*m*m);if(c<90)continue;if(c>2600)break;
+    const t=Math.max(1,Math.min(4,Math.round(c*.017/w))),k0=Math.round(c/w);let k=0;
+    for(let i=k0-t;i<=k0+t;i++)if(buf[i]>=buf[i-1]&&buf[i]>=buf[i+1]&&(!k||buf[i]>buf[k]))k=i;
+    if(!k)continue;const a=Math.max(1,Math.floor(c*.8/w)),z=Math.ceil(c*1.25/w),md=Array.from(buf.subarray(a,z)).sort((x,y)=>x-y)[Math.floor((z-a)*.3)];
+    if(buf[k]<md+BT.lift)continue;n++;const rise=buf[k]-Math.max(old[k-1],old[k],old[k+1])>4;if(rise)up++;
+    if(m%2){odd++;if(rise&&m%3)key++}}
+  return n>=BT.n&&odd>=BT.odd&&up>=BT.up&&key>=BT.key}
+const BASS=57,BT={lift:13,n:5,odd:3,up:3,key:2};
 function micScan(now){
   if(!mic.on||now-(mic.last||0)<35)return;mic.last=now;mic.an.getFloatTimeDomainData(TD);mic.an.getFloatFrequencyData(mic.buf);
   let e=0;for(let i=6144;i<8192;i++)e+=TD[i]*TD[i];const rms=Math.sqrt(e/2048),db=20*Math.log10(rms+1e-9);
@@ -347,12 +362,13 @@ function micScan(now){
   mic.lv.push(db);if(mic.lv.length>5)mic.lv.shift();if(mic.loud&&db-Math.min(...mic.lv)>4&&now-(mic.onset||0)>140){mic.onset=now;mic.told=false}
   const p=mic.loud?pitch():null;mic.same=p!=null&&p===mic.p?(mic.same||0)+1:0;mic.p=p;if(p!=null&&mic.same>=1){mic.name=p;mic.nameT=now}
   const snapB=mic.buf.slice();mic.hist.push(snapB);if(mic.hist.length>6)mic.hist.shift();const old=mic.hist[0];
+  mic.an2.getFloatFrequencyData(mic.buf2);mic.hist2.push(mic.buf2.slice());if(mic.hist2.length>7)mic.hist2.shift();
   if(!S?.playing||pref.mode==='listen')return;
   if(mic.gi!==S.gi){mic.gi=S.gi;mic.giT=now}
   const tol=.22*bps(),gs=pref.mode==='wait'?[S.groups[S.gi]].filter(g=>g&&g.b-S.pos<.6):S.groups.slice(S.gi,S.gi+4).filter(g=>Math.abs(g.b-S.pos)<tol);
   if(!gs.length||!mic.loud)return;
   const fresh=(mic.onset||0)>mic.giT-60,hit=n=>{noteOn(n.p,'mic');setTimeout(()=>noteOff(n.p),180)};
-  for(const g of gs)for(const n of g.ns){if(n.st)continue;const f=440*2**((n.p-69)/12);let ok=0,rise=0;
+  for(const g of gs)for(const n of g.ns){if(n.st)continue;if(n.p<BASS){if(bass(n.p,mic.buf2,mic.hist2[0]))hit(n);continue}const f=440*2**((n.p-69)/12);let ok=0,rise=0;
     for(const m of n.p<60?[2,3,4]:[1,2,3]){const[l,pr,off]=peak(snapB,f*m);if(l>local(snapB,f*m)+18&&pr>9&&off<42){ok++;rise=Math.max(rise,l-peak(old,f*m)[0])}}
     if((ok>=2&&rise>5)||(fresh&&mic.same>=1&&p===n.p))hit(n)}
   // a clear, steady pitch that isn't what the song needs
