@@ -194,9 +194,55 @@ function snap(gs,grid,pick){
   ks.forEach((q,i)=>{const nx=ks[i+1]??q+4;for(const n of pick(slot.get(q).g,q))out.push({...n,t:q,d:Math.max(Math.min(grid,nx-q),Math.min(nx-q,Math.round(n.d/grid)*grid))})});
   return out;
 }
+/* A song with a separate sung tune gets a proper piano arrangement: tune on top, the piano's own fills in the gaps,
+   and a left hand built from the harmony. Easy holds one bass note per chord. Medium plays a broken chord that stays
+   inside one octave, with a harmony note under long tune notes. */
+function band(song,level,B,bpm){
+  const all=song.tracks.filter(t=>!(t.prog>=112)),get=f=>song.tracks.filter(f).flatMap(t=>t.notes.map(([a,d,p,v])=>({t:a,d,p,v}))).sort((a,b)=>a.t-b.t||a.p-b.p);
+  const tune=get(t=>t.role==='M'),pno=get(t=>t.role==='split'),low=[...pno.filter(n=>n.p<60),...get(t=>t.role==='L')].sort((a,b)=>a.t-b.t),high=[...pno.filter(n=>n.p>=60),...get(t=>t.role==='R')].sort((a,b)=>a.t-b.t);
+  // sung phrases, ignoring lone held notes that sit over a busier piano part
+  let ph=[];for(const n of tune){const l=ph[ph.length-1],e=n.t+Math.min(n.d,2);if(l&&n.t-l.z<=3){l.z=Math.max(l.z,e);l.ns.push(n)}else ph.push({a:n.t,z:e,ns:[n]})}
+  ph=ph.filter((f,i)=>f.ns.length>2||(ph[i-1]&&f.a-ph[i-1].z<5.5&&ph[i-1].ns.length>2)||(ph[i+1]&&ph[i+1].a-f.z<5.5&&ph[i+1].ns.length>2)||high.filter(n=>n.t>f.a-1&&n.t<f.a+8).length<3);
+  const fill=high.filter(n=>!ph.some(f=>n.t>f.a-1&&n.t<f.z-.05));
+  const sung=ph.flatMap(f=>f.ns),top=g=>g.reduce((a,b)=>b.p>a.p?b:a);
+  const near=(n,g)=>{const s=g.filter(x=>top(g).p-x.p>2&&top(g).p-x.p<=9).pop();return s&&n%2===0&&level?[top(g),s]:[top(g)]};
+  let R=snap(groupBy([...sung.map(n=>({...n,m:1})),...fill].sort((a,b)=>a.t-b.t)),.5,(g,q)=>{const m=g.filter(n=>n.m);return m.length?[top(m)]:near(q,g)});
+  // harmony, read from every instrument
+  const pcs=Array(12).fill(0);for(const n of pno.length?pno:low)pcs[n.p%12]+=n.d;const kn=findKey((pno.length?pno:tune).map(n=>({p:n.p,d:n.d}))).name,tonic=['C','Db','D','Eb','E','F','Gb','G','Ab','A','Bb','B'].indexOf(kn);
+  const home=[[0,4],[2,3],[4,3],[5,4],[7,4],[9,3]].map(([d,q])=>(tonic+d)%12+':'+q),flat=all.flatMap(t=>t.notes);
+  const chord=(a,z)=>{const h=Array(12).fill(0);for(const[x,d,p]of flat){const o=Math.min(x+d,z)-Math.max(x,a);if(o>0)h[p%12]+=Math.min(o,2)}
+    const b=low.filter(n=>n.t>=a-.1&&n.t<a+.4).sort((x,y)=>x.p-y.p)[0];let best=null;
+    for(let k=0;k<12;k++)for(const q of[4,3]){let v=h[k]+h[(k+q)%12]+h[(k+7)%12];for(let i=0;i<12;i++)if(![0,q,7].includes((i-k+12)%12))v-=h[i]*.7;v+=(b&&b.p%12===k?.4:0)*Math.abs(v)+(home.includes(k+':'+q)?.15:0)*Math.abs(v);if(!best||v>best.v)best={k,q,v}}
+    if(z-a>2.5&&b&&best&&![0,best.q,7].includes((b.p-best.k+120)%12)){const m=home.find(x=>+x.split(':')[0]===b.p%12);if(m)best={k:b.p%12,q:+m.split(':')[1],v:0}} // a bass note outside the chord wins
+    return h.some(x=>x)?best:null};
+  const bars=Math.ceil(Math.max(...R.map(n=>n.t+.1),...low.map(n=>n.t+.1))/B),ev=[];let last=null;
+  for(let b=0;b<bars;b++){const a=b*B,hits=groupBy(low.filter(n=>n.t>=a-.1&&n.t<a+B-.1)).length;let c=chord(a,a+Math.min(3,B))||last;if(!c)continue;
+    let c2=null;if(B===4){const x=chord(a,a+2),y=chord(a+2,a+4),lo=low.filter(n=>Math.abs(n.t-a-2)<.15).sort((p,q)=>p.p-q.p)[0];if(x&&y&&lo&&y.k!==x.k&&lo.p%12===y.k){c=x;c2=y}}
+    ev.push({a,hits,c,c2});last=c2||c}
+  // bass notes move to the nearest place, as a player's hand would
+  let at=45;const far=p=>Math.abs(p-at)+(p>48?3:0),root=k=>{let best=0;for(let p=37;p<=52;p++)if(p%12===k&&(!best||far(p)<far(best)))best=p;return at=best};
+  const L=[],put=(t,d,p)=>L.push({t,d,p,v:70});
+  const rhLow=(a,z)=>Math.min(127,...R.filter(n=>n.t<z&&n.t+n.d>a).map(n=>n.p));
+  let was=null;for(const e of ev){const prev=was;was=e.c2||e.c;const parts=e.c2?[[e.a,2,e.c],[e.a+2,2,e.c2]]:[[e.a,B,e.c]];
+    if(!level){parts.forEach(([a,d,c])=>{const l=L[L.length-1];if(!e.hits&&l&&l.p%12===c.k&&l.d<=B)l.d=a+d-l.t;else put(a,d,root(c.k))});continue}
+    if(e.hits<4){const own=snap(groupBy(low.filter(n=>n.t>=e.a-.1&&n.t<e.a+B-.1)),1,g=>[g.reduce((x,y)=>y.p<x.p?y:x)]);
+      if(own.length){own.forEach((n,i)=>L.push({...n,d:own[i+1]?own[i+1].t-n.t:Math.max(1,Math.min(n.d,2*B-(n.t-e.a)))}));at=own[0].p;while(at>48)at-=12}
+      else if(!L.length||L[L.length-1].t<e.a-B||(prev&&prev.k!==e.c.k))put(e.a,B,root(e.c.k));continue}
+    const st=bpm<100?.5:1;for(const[a,d,c]of parts){if(a>e.a)at=L[L.length-1].p;const k=root(c.k),shape=d/st>=4?[k,k+7,k+12,k+7]:d/st===3?[k,k+7,k+12]:[k,k+7];
+      for(let i=0;i*st<d-.01;i++){const t=a+i*st;let p=shape[i%shape.length];if(p>rhLow(t,t+st)-3)p=k+(i%2?7:0);if(p<=rhLow(t,t+st)-2)put(t,st,p)}}
+  }
+  if(level){ // a harmony note under long tune notes, in the fuller sections
+    const add=[];for(const n of R){const e=ev.find(x=>n.t>=x.a-.01&&n.t<x.a+B-.01);if(!n.m||!e||e.hits<4||n.t%1||n.d<1.5)continue;const c=e.c2&&n.t>=e.a+2?e.c2:e.c,lh=Math.max(0,...L.filter(x=>x.t<n.t+n.d&&x.t+x.d>n.t).map(x=>x.p));
+      for(let k=3;k<=9;k++)if([0,c.q,7].includes((n.p-k-c.k+120)%12)&&n.p-k>lh+1){add.push({...n,p:n.p-k,v:n.v*.8});break}}
+    R=[...R,...add]}
+  const fin=groupBy(pno).pop(),lr=R[R.length-1];if(fin&&lr&&fin[0].t>lr.t+1){const u=fin.filter(n=>n.p>=52).sort((x,y)=>y.p-x.p).slice(0,level?2:1);R.push(...u.map(n=>({...n,t:Math.round(fin[0].t)})))}
+  if(fin&&L.length){const l=L[L.length-1];l.d=Math.max(l.d,fin[0].t+fin[0].d-l.t)}
+  for(let i=0;i<L.length-1;i++)if(L[i].t+L[i].d>L[i+1].t)L[i].d=L[i+1].t-L[i].t;
+  return{R,L}}
 function arrange(song,level){
   let{R,L}=hands(song,level);const B=barLen(song),bpm=song.tempos[0].bpm;
-  if(level<2){
+  if(level<2&&song.tracks.some(t=>t.role==='M')&&(B===4||B===3))({R,L}=band(song,level,B,bpm));
+  else if(level<2){
     R=centre(R,62,79);L=centre(L,42,57);
     const desc=g=>g.slice().sort((a,b)=>b.p-a.p);
     if(level===0){
