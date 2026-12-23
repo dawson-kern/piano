@@ -148,12 +148,18 @@ function readMidi(buf){
   return{tempos,sig:sig||[4,4],tracks:assign(tr)};
 }
 const mean=t=>t.notes.reduce((s,n)=>s+n[2],0)/t.notes.length;
+// A sung tune in a band file: one note at a time, in vocal range, through most of the song, on a lead-like instrument
+function isTune(t,tr){
+  const lead=[22,52,53,54,56,57,59].includes(t.prog)||t.prog>=64&&t.prog<=87,m=mean(t),end=Math.max(...tr.map(x=>x.notes[x.notes.length-1][0]));
+  if(!lead||m<57||m>80||t.notes.length<60||t.notes[t.notes.length-1][0]-t.notes[0][0]<end*.5)return false;
+  let solo=0;for(let i=1;i<t.notes.length;i++)if(t.notes[i][0]-t.notes[i-1][0]>.07)solo++;return solo/t.notes.length>.9}
 function assign(tr){
   tr.forEach(t=>t.role='off');const by=re=>tr.filter(t=>re.test(t.name));
   const R=by(/right|\brh\b|treble/i),L=by(/left|\blh\b/i);
   if(R.length&&L.length){R.forEach(t=>t.role='R');L.forEach(t=>t.role='L');return tr}
   const pn=tr.filter(t=>t.prog<8||/piano/i.test(t.name)),vox=by(/vocal|melody|voice|vox|lead|sing/i).sort((a,b)=>b.notes.length-a.notes.length)[0];
-  if(vox&&tr.length>1){vox.role='R';const rest=pn.filter(t=>t!==vox);(rest.length?rest:[tr.filter(t=>t!==vox).sort((a,b)=>mean(a)-mean(b))[0]]).forEach(t=>t.role='L');return tr}
+  const tune=vox||tr.filter(t=>!pn.includes(t)&&isTune(t,tr)).sort((a,b)=>b.notes.length-a.notes.length)[0];
+  if(tune&&tr.length>1){tune.role='M';const rest=pn.filter(t=>t!==tune);if(rest.length)rest.forEach(t=>t.role='split');else tr.filter(t=>t!==tune).sort((a,b)=>mean(a)-mean(b))[0].role='L';return tr}
   const use=pn.length?pn:tr.slice().sort((a,b)=>b.notes.length-a.notes.length).slice(0,2);
   if(use.length===2&&Math.abs(mean(use[0])-mean(use[1]))>7){const[a,b]=use.sort((x,y)=>mean(y)-mean(x));a.role='R';b.role='L'}
   else use.forEach(t=>t.role='split');
@@ -162,15 +168,18 @@ function assign(tr){
 /* ---------- Arranging to a level ---------- */
 const barLen=s=>s.sig[0]*4/s.sig[1];
 function groupBy(ns,tol=.07){const g=[];for(const n of ns){const l=g[g.length-1];if(l&&n.t-l[0].t<=tol)l.push(n);else g.push([n])}return g}
-function hands(song){
-  const out={R:[],L:[]};
-  for(const t of song.tracks){if(t.role==='off')continue;
+function hands(song,level){
+  const out={R:[],L:[]},busy=[],tune=song.tracks.filter(t=>t.role==='M'),withTune=tune.length&&(level<2||!song.tracks.some(t=>t.role==='split'));
+  // where the tune is sounding, the right hand plays it; in the gaps it goes back to the piano part
+  if(withTune)for(const t of tune)for(const[a,d]of t.notes){const l=busy[busy.length-1];if(l&&a-l[1]<=4)l[1]=Math.max(l[1],a+d);else busy.push([a,a+d])}
+  const sung=t=>busy.some(b=>t>b[0]-.3&&t<b[1]-.05);
+  for(const t of song.tracks){if(t.role==='off'||(t.role==='M'&&!withTune))continue;
     const ns=t.notes.map(([a,d,p,v])=>({t:a,d,p,v}));
-    if(t.role!=='split'){out[t.role].push(...ns);continue}
+    if(t.role!=='split'){out[t.role==='M'?'R':t.role].push(...ns);continue}
     for(const g of groupBy(ns)){
       const s=g.slice().sort((a,b)=>a.p-b.p);let cut=60;
       if(s.length>1&&s[s.length-1].p-s[0].p>14){let m=0;for(let i=1;i<s.length;i++)if(s[i].p-s[i-1].p>m){m=s[i].p-s[i-1].p;cut=s[i].p}}
-      for(const n of s)out[n.p>=cut?'R':'L'].push(n)}
+      for(const n of s){const h=n.p>=cut?'R':'L';if(h==='L'||!sung(n.t))out[h].push(n)}}
   }
   for(const h in out){const seen=new Set();out[h]=out[h].sort((a,b)=>a.t-b.t||a.p-b.p).filter(n=>{const k=Math.round(n.t*24)+':'+n.p;return!seen.has(k)&&seen.add(k)})}
   return out;
@@ -186,19 +195,19 @@ function snap(gs,grid,pick){
   return out;
 }
 function arrange(song,level){
-  let{R,L}=hands(song);const B=barLen(song),bpm=song.tempos[0].bpm;
+  let{R,L}=hands(song,level);const B=barLen(song),bpm=song.tempos[0].bpm;
   if(level<2){
     R=centre(R,62,79);L=centre(L,42,57);
     const desc=g=>g.slice().sort((a,b)=>b.p-a.p);
     if(level===0){
       R=snap(groupBy(R),.5,g=>[desc(g)[0]]);
-      const w=B%4===0?2:B===3?3:B/2,win=new Map();
-      for(const n of L){const k=Math.floor((n.t+.05)/w),c=win.get(k);if(!c||n.p<c.p)win.set(k,n)}
+      const w=B%4===0?(bpm>=130?4:2):B===3?3:B/2,win=new Map();
+      for(const n of L){const k=Math.floor((n.t+.05)/w),c=win.get(k);if(!c||(n.t-c.t<=.07&&n.p<c.p))win.set(k,n)}
       L=[...win].sort((a,b)=>a[0]-b[0]).map(([k,n])=>{let p=n.p;while(p<41)p+=12;while(p>60)p-=12;return{...n,p,t:k*w,d:w}});
     }else{
       const grid=bpm>=100?.5:.25;
       R=snap(groupBy(R),grid,(g,q)=>{const s=desc(g),x=[s[0]];if(q%1===0){const b=s.slice(1).filter(n=>s[0].p-n.p<=9&&s[0].p-n.p>2).pop();if(b)x.push(b)}return x});
-      L=snap(groupBy(L),.5,g=>{const s=desc(g).reverse(),x=[s[0]],b=s.filter(n=>n.p-s[0].p<=12&&n.p>s[0].p).pop();if(b)x.push(b);return x});
+      L=snap(groupBy(L),bpm>=125?1:.5,g=>{const s=desc(g).reverse(),x=[s[0]],b=s.filter(n=>n.p-s[0].p<=12&&n.p>s[0].p).pop();if(b)x.push(b);return x});
     }
   }
   const all=[...R.map(n=>({...n,h:'R'})),...L.map(n=>({...n,h:'L'}))].sort((a,b)=>a.t-b.t||a.p-b.p);
@@ -236,6 +245,7 @@ function demos(){
 const store={get(k,f){try{return JSON.parse(localStorage.getItem('pp-'+k))??f}catch{return f}},set(k,v){try{localStorage.setItem('pp-'+k,JSON.stringify(v));return true}catch{return false}}};
 const WISH=[['The Diary of Jane','Breaking Benjamin'],['My Immortal','Evanescence'],['Piano Man','Billy Joel']];
 let mine=store.get('songs',[]),pref=Object.assign({level:1,speed:70,mode:'wait',hands:'B',sound:1,metro:0,names:1,zoom:5,sheet:0},store.get('pref',{}));
+for(const s of mine)if(!s.v){try{assign(s.tracks);s.v=2}catch{}}
 const demosL=demos(),$=i=>document.getElementById(i);
 const savePref=()=>store.set('pref',pref);
 /* ---------- Sound ---------- */
@@ -460,7 +470,7 @@ function sheet(){
         const tk=its.map(q=>{const[d,dot]=DUR[q.d],keys=q.ps?q.ps.map(p=>S.key.names[p%12].toLowerCase()+'/'+(Math.floor(p/12)-1)):[h==='R'?'b/4':'d/3'];
           const n=new V.StaveNote({clef,keys,duration:d+(q.ps?'':'r'),dots:dot,auto_stem:!!q.ps});if(dot)V.Dot.buildAndAttach([n],{all:true});n.setStyle({fillStyle:'#1a1010',strokeStyle:'#1a1010'});
           if(q.tie&&prev[h])ties.push(new V.StaveTie({first_note:prev[h],last_note:n,first_indices:q.ps.map((_,z)=>z),last_indices:q.ps.map((_,z)=>z)}));prev[h]=q.ps?n:null;n._b=b*S.B+q.pos/4;return n});
-        const v=new V.Voice({num_beats:S.song.sig[0],beat_value:S.song.sig[1]}).setMode(V.Voice.Mode.SOFT).addTickables(tk);V.Accidental.applyAccidentals([v],S.key.name);beams.push(...V.Beam.generateBeams(tk.filter(n=>!n.isRest())));vs.push([v,st[h],tk])}
+        const v=new V.Voice({num_beats:S.song.sig[0],beat_value:S.song.sig[1]}).setMode(V.Voice.Mode.SOFT).addTickables(tk);V.Accidental.applyAccidentals([v],S.key.name);let run=[];for(const n of[...tk,null]){if(n&&!n.isRest())run.push(n);else{if(run.length>1)beams.push(...V.Beam.generateBeams(run));run=[]}}vs.push([v,st[h],tk])}
       const f=new V.Formatter();vs.forEach(v=>f.joinVoices([v[0]]));f.format(vs.map(v=>v[0]),X+w-ns-14);
       vs.forEach(([v,s,tk])=>{v.draw(c,s);tk.forEach(n=>S.map.push([n._b,n.getAbsoluteX()*k]))});beams.forEach(q=>q.setContext(c).draw());ties.forEach(q=>q.setContext(c).draw());
       X+=w;S.map.push([(b+1)*S.B-.001,(X-6)*k]);
@@ -479,7 +489,7 @@ const PLAY='<svg viewBox="0 0 20 20"><path d="M4 2v16l14-8z"/></svg>',PAUSE='<sv
 function icon(){$('go').innerHTML=S?.playing?PAUSE:PLAY;$('go').setAttribute('aria-label',S?.playing?'Pause':'Play')}
 function seg(id,key,opts,after){const el=$(id);const paint=()=>el.querySelectorAll('button').forEach((b,i)=>b.setAttribute('aria-pressed',pref[key]===opts[i][0]));
   opts.forEach(([v,t])=>{const b=document.createElement('button');b.textContent=t;b.onclick=()=>{pref[key]=v;savePref();paint();after?.()};el.append(b)});paint()}
-const LV=['One note per hand, simple rhythm','A few chords, moderate left hand','Every note in the file'];
+const LV=['One note per hand, simple rhythm','A few chords, moderate left hand','The piano part as written'];
 seg('mode','mode',[['wait','Wait'],['play','Play'],['listen','Listen']],()=>{if(S){regroup();seek(S.pos)}});
 seg('hands','hands',[['L','L'],['B','Both'],['R','R']],()=>{regroup();seek(S.pos)});
 seg('level','level',[[0,'Easy'],[1,'Medium'],[2,'Original']],()=>{const s=S.song;load(s,true);icon();$('lvhint').textContent=LV[pref.level]});
@@ -504,7 +514,7 @@ function options(){
   if(S.playing)setPlay(false);sure=0;$('otitle').textContent=S.song.title;$('lvhint').textContent=LV[pref.level];inHint();$('del').hidden=!!S.song.demo;$('del').textContent='Remove this song';
   const T=$('tracks');T.textContent='';
   if(!S.song.demo){S.song.tracks.forEach((t,i)=>{const r=document.createElement('div');r.className='row';const l=document.createElement('label'),s=document.createElement('select');s.id='trk'+i;l.htmlFor=s.id;l.textContent=t.name||'Part '+(i+1);const m=document.createElement('small');m.textContent=t.notes.length+' notes';l.append(m);
-    [['R','Right hand'],['L','Left hand'],['split','Split across hands'],['off','Not used']].forEach(([v,x])=>s.add(new Option(x,v,false,t.role===v)));
+    [['M','Melody, right hand'],['R','Right hand'],['L','Left hand'],['split','Split across hands'],['off','Not used']].forEach(([v,x])=>s.add(new Option(x,v,false,t.role===v)));
     s.onchange=()=>{t.role=s.value;store.set('songs',mine);load(S.song,true)};r.append(l,s);T.append(r)})}
   $('opt').showModal();
 }
@@ -537,7 +547,7 @@ function library(){
 }
 $('add').onclick=()=>{slot=null;$('file').click()};
 async function take(f,w){say('');try{const m=readMidi(await f.arrayBuffer());const r=x=>Math.round(x*1000)/1000;m.tracks.forEach(t=>{t.notes=t.notes.map(n=>[r(n[0]),r(n[1]),n[2],n[3]])});
-    const s={id:'s'+Date.now(),title:w?w[0]:f.name.replace(/\.\w+$/,'').replace(/[_-]+/g,' '),by:w?w[1]:'',...m};mine.unshift(s);if(!store.set('songs',mine))say("Added, but this browser couldn't save it for next time.");open_(s);if(s.tracks.length>2)options();
+    const s={id:'s'+Date.now(),title:w?w[0]:f.name.replace(/\.\w+$/,'').replace(/[_-]+/g,' '),by:w?w[1]:'',v:2,...m};mine.unshift(s);if(!store.set('songs',mine))say("Added, but this browser couldn't save it for next time.");open_(s);if(s.tracks.length>2)options();
   }catch(e){say(e instanceof RangeError?'That file looks damaged. Try another copy.':e.message)}}
 $('file').onchange=e=>{const f=e.target.files[0];e.target.value='';if(f)take(f,slot)};
 addEventListener('dragover',e=>e.preventDefault());addEventListener('drop',e=>{e.preventDefault();const f=e.dataTransfer.files[0];if(f)take(f,null)});
