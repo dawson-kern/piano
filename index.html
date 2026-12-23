@@ -60,6 +60,10 @@ input[type=range]{accent-color:var(--r);width:100%;height:44px;margin:0}
 #stage{flex:1;position:relative}
 #cv{position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:grab}
 #note{position:absolute;left:12px;top:8px;font-weight:600;font-size:15px;pointer-events:none;background:var(--deep);border-radius:8px;padding:4px 10px}
+#ear{position:absolute;right:42px;top:8px;display:flex;align-items:center;gap:9px;pointer-events:none;background:var(--deep);border:2px solid var(--line);border-radius:10px;padding:5px 11px;font-weight:600;font-size:15px}
+#ear.ok{border-color:#6fd38a;background:#16391f}#ear.bad{border-color:var(--bad);background:#5a1512}
+.meter{display:block;width:54px;height:9px;border-radius:5px;background:#000;overflow:hidden;flex:none}.meter i{display:block;height:100%;width:100%;background:#6fd38a;transform-origin:left;transform:scaleX(0)}
+#test{display:flex;align-items:center;gap:12px;background:var(--up);border-radius:10px;padding:10px 14px;margin-bottom:8px;font-weight:600}#test .meter{width:110px;height:12px}
 dialog{border:0;border-radius:16px;background:var(--deep);color:var(--ink);width:min(620px,calc(100vw - 24px));max-height:calc(100% - 24px);overflow:auto;padding:16px 18px 20px}
 dialog::backdrop{background:#1d080dcc}
 dialog h2{margin:0;font-size:22px;line-height:1.15}
@@ -85,12 +89,13 @@ select{min-height:44px;background:var(--up);border:0;border-radius:10px;padding:
 </div>
 <canvas id="time" aria-label="Song timeline"></canvas>
 <div id="sheet" hidden><div id="vf"></div><div id="cur"></div></div>
-<div id="stage"><canvas id="cv"></canvas><div id="note" role="status" hidden></div></div>
+<div id="stage"><canvas id="cv"></canvas><div id="note" role="status" hidden></div><div id="ear" hidden><span class="meter"><i></i></span><span id="eart"></span></div></div>
 </section>
 
 <dialog id="opt"><div class="top"><h2 id="otitle"></h2><button data-x>Done</button></div>
 <div class="row"><p>Difficulty<small id="lvhint"></small></p><div class="seg" id="level"></div></div>
 <div class="row"><p>Listen to my piano<small id="inhint">Connect by cable, or use the microphone.</small></p><div><button id="midi">Cable</button> <button id="mic">Microphone</button></div></div>
+<div id="test" hidden><span class="meter"><i></i></span><span id="testt"></span></div>
 <div class="row"><p>App plays sound<small>For the hand you aren't practicing, and when you tap keys</small></p><div class="seg" id="sound"></div></div>
 <div class="row"><p>Metronome</p><div class="seg" id="metro"></div></div>
 <div class="row"><p>Letter names on notes</p><div class="seg" id="names"></div></div>
@@ -265,7 +270,7 @@ const barOf=b=>Math.max(0,Math.min(S.bars-1,Math.floor((b+.01)/S.B)));
 function addMiss(b){S.bad++;S.miss[barOf(b)]++}
 function setPlay(on){
   audio();if(on){const[a,z]=range();if(S.pos>=z-.05||S.pos<a-S.B){resetScore();seek(a)}if(S.pos<=a+.01&&pref.mode!=='wait')seek(a-(pref.mode==='play'?S.B:1));wake()}
-  S.playing=on;S.waiting=false;icon();
+  S.playing=on;S.waiting=false;heard=null;mic.told=false;icon();
 }
 function resetScore(){S.miss.fill(0);S.good=S.bad=0}
 let lock=null;async function wake(){try{if(!lock||lock.released)lock=await navigator.wakeLock.request('screen')}catch{}}
@@ -285,16 +290,20 @@ function noteOn(p,src){
   if(pref.mode==='wait'){
     const g=S.groups[S.gi];if(!g)return;
     const n=g.ns.find(x=>x.p===p&&!x.st);
-    if(n&&g.b-S.pos<=1.05){n.st=1;S.good++;flash.set(p,['ok',performance.now()]);
+    if(n&&g.b-S.pos<=1.05){n.st=1;S.good++;tell(p,true);flash.set(p,['ok',performance.now()]);
       if(g.ns.every(x=>x.st)){S.pos=Math.max(S.pos,g.b);S.gi++;S.waiting=false}
-    }else if(g.b-S.pos<=.5&&!g.ns.some(x=>x.p===p)){flash.set(p,['bad',performance.now()]);addMiss(g.b)}
+    }else if(g.b-S.pos<=.5&&!g.ns.some(x=>x.p===p)){flash.set(p,['bad',performance.now()]);tell(p,false);addMiss(g.b)}
   }else{
     const tol=.22*bps();let hit=null;
     for(let i=S.gi;i<S.groups.length&&S.groups[i].b<=S.pos+tol;i++){hit=S.groups[i].ns.find(x=>x.p===p&&!x.st);if(hit)break}
-    if(hit){hit.st=1;S.good++;flash.set(p,['ok',performance.now()])}else if(S.pos>=0){flash.set(p,['bad',performance.now()]);S.bad++}
+    if(hit){hit.st=1;S.good++;tell(p,true);flash.set(p,['ok',performance.now()])}else if(S.pos>=0){flash.set(p,['bad',performance.now()]);tell(p,false);S.bad++}
   }
 }
 const noteOff=p=>down.delete(p);
+/* ---------- Feedback: what was heard, and what is needed ---------- */
+let heard=null;
+const nm=p=>S.key.names[p%12]+(Math.floor(p/12)-1),need=()=>(S?.groups[S.gi]?.ns||[]).filter(n=>!n.st).map(n=>nm(n.p)).join(' + ');
+function tell(p,ok){const now=performance.now();if(heard&&heard.ok&&!ok&&now-heard.t<250)return;heard={p,ok,t:now,gi:S.gi}}
 function hardest(){let b=0,m=0;for(let i=0;i<S.bars;i++){const s=S.miss.slice(i,i+4).reduce((x,y)=>x+y,0);if(s>m){m=s;b=i}}return m?[b,Math.min(S.bars-1,b+3)]:null}
 function finish(){const t=S.good+S.bad;if(!t)return;$('pct').textContent=Math.round(S.good/t*100)+'% right';const h=hardest();$('hard').textContent=h?`Most slips were in bars ${h[0]+1} to ${h[1]+1}.`:'No slips.';$('drill').hidden=!h;$('end').showModal()}
 /* ---------- Cable (MIDI) ---------- */
@@ -305,14 +314,14 @@ async function midi(quiet){
   try{midiAcc=await navigator.requestMIDIAccess();midiAcc.onstatechange=hook;hook();if(!midiNames.length&&!quiet)hint('Ready, but no piano found. Check that it is switched on and plugged in.')}catch{if(!quiet)hint('Permission for the cable connection was refused.')}
 }
 const hint=t=>$('inhint').textContent=t;
-function inHint(){hint(midiNames.length?'Connected: '+midiNames.join(', '):mic.on?'Listening through the microphone. Chords are less reliable.':'Connect by cable, or use the microphone.');$('midi').classList.toggle('main',!!midiNames.length);$('mic').classList.toggle('main',mic.on)}
+function inHint(){hint(midiNames.length?'Connected: '+midiNames.join(', '):mic.on?'Microphone is on. Play any key on your piano to test it.':'Connect by cable, or use the microphone.');$('midi').classList.toggle('main',!!midiNames.length);$('mic').classList.toggle('main',mic.on)}
 /* ---------- Microphone: checks for the notes the song expects ---------- */
 const mic={on:false};
 async function micToggle(){
   if(mic.on){mic.stream.getTracks().forEach(t=>t.stop());mic.on=false;inHint();return}
   audio();
   try{mic.stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
-    const an=mic.an=ac.createAnalyser();an.fftSize=8192;an.smoothingTimeConstant=0;an.minDecibels=-120;ac.createMediaStreamSource(mic.stream).connect(an);mic.buf=new Float32Array(an.frequencyBinCount);mic.hist=[];mic.on=true;inHint();
+    const an=mic.an=ac.createAnalyser();an.fftSize=8192;an.smoothingTimeConstant=0;an.minDecibels=-120;ac.createMediaStreamSource(mic.stream).connect(an);mic.buf=new Float32Array(an.frequencyBinCount);mic.hist=[];mic.lv=[];mic.floor=-60;mic.t0=performance.now();mic.sound=0;mic.zero=0;mic.p=null;mic.on=true;if(ac.state!=='running')await ac.resume();inHint();
   }catch{hint("The microphone isn't available here. Open the page in Safari from its own web address.")}
 }
 function peak(buf,f){ // strongest bin within a semitone; it must sit on this pitch, not a neighbour's
@@ -320,13 +329,47 @@ function peak(buf,f){ // strongest bin within a semitone; it must sit on this pi
   const l=buf[k-1],m=buf[k],r=buf[k+1],q=l-2*m+r,at=(k+(q<0?Math.max(-.5,Math.min(.5,.5*(l-r)/q)):0))*w;
   const near=[.88,.9,1.11,1.14].map(x=>buf[Math.round(f*x/w)]??-200).sort((x,y)=>x-y);
   return[m,m-near[1],Math.abs(1200*Math.log2(at/f))]}
+function local(buf,f){const w=ac.sampleRate/8192,a=Math.max(1,Math.floor(f*.75/w)),z=Math.ceil(f*1.33/w);return Array.from(buf.subarray(a,z)).sort((x,y)=>x-y)[Math.floor((z-a)/2)]}
+const TD=new Float32Array(8192),HF=new Float32Array(2048);
+function pitch(){ // the single strongest pitch right now, or null
+  for(let i=0;i<2048;i++)HF[i]=(TD[4096+2*i]+TD[4097+2*i])/2;
+  const sr=ac.sampleRate/2,mx=Math.min(1000,Math.floor(sr/55)),mn=Math.max(4,Math.floor(sr/2300)),N=[];
+  for(let k=mn-1;k<=mx+1;k++){let a=0,m=0;for(let i=0;i<2048-k;i+=2){const x=HF[i],y=HF[i+k];a+=x*y;m+=x*x+y*y}N.push(m?2*a/m:0)}
+  let best=0;const pk=[];let i=1;while(i<N.length&&N[i]>0)i++;for(;i<N.length-1;i++)if(N[i]>0&&N[i]>N[i-1]&&N[i]>=N[i+1]){pk.push(i);best=Math.max(best,N[i])}
+  if(best<.75)return null;const k=pk.find(q=>N[q]>best*.9),l=N[k-1],m=N[k],r=N[k+1],lag=k+mn-1+.5*(l-r)/((l-2*m+r)||1);
+  return Math.round(69+12*Math.log2(sr/lag/440))}
 function micScan(now){
-  if(!mic.on||!S?.playing||now-(mic.last||0)<35)return;mic.last=now;mic.an.getFloatFrequencyData(mic.buf);
-  const snapB=mic.buf.slice();mic.hist.push(snapB);if(mic.hist.length>5)mic.hist.shift();const old=mic.hist[0];
-  const tol=.2*bps(),gs=pref.mode==='wait'?[S.groups[S.gi]].filter(g=>g&&g.b-S.pos<.3):S.groups.slice(S.gi,S.gi+4).filter(g=>Math.abs(g.b-S.pos)<tol);
+  if(!mic.on||now-(mic.last||0)<35)return;mic.last=now;mic.an.getFloatTimeDomainData(TD);mic.an.getFloatFrequencyData(mic.buf);
+  let e=0;for(let i=6144;i<8192;i++)e+=TD[i]*TD[i];const rms=Math.sqrt(e/2048),db=20*Math.log10(rms+1e-9);
+  if(rms<1e-7){mic.zero=mic.zero||now}else mic.zero=0;
+  if(mic.zero){mic.db=-99;mic.loud=false;return}
+  mic.floor+=(db<mic.floor?.3:.0015)*(db-mic.floor);mic.db=db;mic.loud=db>mic.floor+8;if(mic.loud)mic.sound=now;
+  mic.lv.push(db);if(mic.lv.length>5)mic.lv.shift();if(mic.loud&&db-Math.min(...mic.lv)>4&&now-(mic.onset||0)>140){mic.onset=now;mic.told=false}
+  const p=mic.loud?pitch():null;mic.same=p!=null&&p===mic.p?(mic.same||0)+1:0;mic.p=p;if(p!=null&&mic.same>=1){mic.name=p;mic.nameT=now}
+  const snapB=mic.buf.slice();mic.hist.push(snapB);if(mic.hist.length>6)mic.hist.shift();const old=mic.hist[0];
+  if(!S?.playing||pref.mode==='listen')return;
+  if(mic.gi!==S.gi){mic.gi=S.gi;mic.giT=now}
+  const tol=.22*bps(),gs=pref.mode==='wait'?[S.groups[S.gi]].filter(g=>g&&g.b-S.pos<.6):S.groups.slice(S.gi,S.gi+4).filter(g=>Math.abs(g.b-S.pos)<tol);
+  if(!gs.length||!mic.loud)return;
+  const fresh=(mic.onset||0)>mic.giT-60,hit=n=>{noteOn(n.p,'mic');setTimeout(()=>noteOff(n.p),180)};
   for(const g of gs)for(const n of g.ns){if(n.st)continue;const f=440*2**((n.p-69)/12);let ok=0,rise=0;
-    for(const m of n.p<60?[2,3,4]:[1,2,3]){const[l,pr,off]=peak(snapB,f*m);if(l>-78&&pr>9&&off<42){ok++;rise=Math.max(rise,l-peak(old,f*m)[0])}}
-    if(ok>=2&&rise>5){noteOn(n.p,'mic');setTimeout(()=>noteOff(n.p),180)}}
+    for(const m of n.p<60?[2,3,4]:[1,2,3]){const[l,pr,off]=peak(snapB,f*m);if(l>local(snapB,f*m)+18&&pr>9&&off<42){ok++;rise=Math.max(rise,l-peak(old,f*m)[0])}}
+    if((ok>=2&&rise>5)||(fresh&&mic.same>=1&&p===n.p))hit(n)}
+  // a clear, steady pitch that isn't what the song needs
+  const g=gs[0];if(pref.mode==='wait'&&mic.gi===S.gi&&fresh&&!mic.told&&now-mic.onset>190&&mic.same>=3&&!g.ns.some(n=>n.p===p||[12,19,24,28,31].includes(Math.abs(n.p-p)))){mic.told=true;tell(p,false);flash.set(p,['bad',now])}
+}
+function ear(now){
+  const cable=!!midiNames.length,box=$('ear'),show=mic.on||(cable&&S.playing);box.hidden=!show;$('test').hidden=!mic.on;if(!show)return;
+  if(mic.on){const v=Math.max(0,Math.min(1,(mic.db-mic.floor)/35))||0;document.querySelectorAll('.meter i').forEach(x=>x.style.transform=`scaleX(${v})`)}
+  box.firstElementChild.hidden=!mic.on;
+  const quiet=mic.on&&now-Math.max(mic.sound,mic.t0)>4000,dead=mic.on&&mic.zero&&now-mic.zero>1500,n=need();let t='',c='';
+  if(dead)t='Microphone is sending silence. Turn it off and on in Options';
+  else if(heard&&S.playing&&now-heard.t<(heard.ok?700:2500)&&(heard.ok||heard.gi===S.gi)){c=heard.ok?'ok':'bad';const more=heard.ok&&S.groups[S.gi]?.ns.some(x=>x.st);t=heard.ok?`${nm(heard.p)} is right`+(more?`, still needs ${n}`:''):`Heard ${nm(heard.p)}, needs ${n}`}
+  else if(quiet)t=S.playing?`Not hearing anything. Needs ${n}`:'Not hearing anything';
+  else if(S.playing&&S.waiting)t=(mic.on&&mic.loud?'Hearing sound, needs ':'Waiting for ')+n;
+  else t=mic.on?'Microphone on':'Piano connected';
+  if($('eart').textContent!==t)$('eart').textContent=t;box.className=c;
+  if(mic.on){const u=dead?'No sound is reaching the app. Tap Microphone twice to restart it.':now-(mic.nameT||-9e9)<1500?'I hear '+nm(mic.name):mic.loud?'I hear sound, but no clear note':quiet?'Not hearing anything. Move the phone closer or turn the piano up.':'Play one key';if($('testt').textContent!==u)$('testt').textContent=u}
 }
 /* ---------- Drawing the stage ---------- */
 const cv=$('cv'),cx=cv.getContext('2d'),tv=$('time'),tx=tv.getContext('2d');
@@ -413,7 +456,7 @@ function sheet(){
 }
 /* ---------- Frame loop ---------- */
 let lt=0,scrub=null;
-function frame(now){const dt=Math.min(.1,(now-lt)/1000);lt=now;if(S&&!$('play').hidden){try{if(!scrub)step(dt);micScan(now);draw(now);drawTime();sheet();status()}catch(e){console.error(e)}}requestAnimationFrame(frame)}
+function frame(now){const dt=Math.min(.1,(now-lt)/1000);lt=now;if(S&&!$('play').hidden){try{if(!scrub)step(dt);micScan(now);draw(now);drawTime();sheet();status();ear(now)}catch(e){console.error(e)}}requestAnimationFrame(frame)}
 function status(){const n=$('note'),t=S.waiting&&!S.good&&!midiNames.length&&!mic.on?'Tap the lit keys, or connect your piano in Options':!S.playing&&S.pos<=0?(pref.mode==='wait'?'Press play, then hit the lit keys':'Press play'):S.playing&&S.pos<range()[0]&&pref.mode==='play'?'Get ready':'';if(n.textContent!==t){n.textContent=t;n.hidden=!t}}
 /* ---------- Controls ---------- */
 const PLAY='<svg viewBox="0 0 20 20"><path d="M4 2v16l14-8z"/></svg>',PAUSE='<svg viewBox="0 0 20 20"><path d="M4 2h4v16H4zM12 2h4v16h-4z"/></svg>';
